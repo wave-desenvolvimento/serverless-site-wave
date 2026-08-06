@@ -1,8 +1,7 @@
 import type { VercelRequest, VercelResponse } from "@vercel/node";
 import { z } from "zod";
 
-const PIPERUN_API = "https://api.pipe.run/v1";
-const PIPERUN_TOKEN = process.env.PIPERUN_TOKEN!;
+const PIPERUN_STAGE_HASH = process.env.PIPERUN_STAGE_HASH!;
 const RD_API_KEY = process.env.RD_STATION_API_KEY;
 
 const formSchema = z.object({
@@ -20,43 +19,6 @@ const formSchema = z.object({
   newsletter: z.enum(["Sim", "Não"]).optional().default("Não"),
 });
 
-async function piperunFetch(endpoint: string, body: Record<string, unknown>) {
-  const res = await fetch(
-    `${PIPERUN_API}${endpoint}?show=small&token=${PIPERUN_TOKEN}`,
-    {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    }
-  );
-
-  if (!res.ok) {
-    const text = await res.text();
-    throw new Error(`Piperun ${endpoint} falhou (${res.status}): ${text}`);
-  }
-
-  return res.json();
-}
-
-async function getOwnerId(): Promise<number> {
-  const res = await fetch(`${PIPERUN_API}/users?token=${PIPERUN_TOKEN}`);
-  const data = await res.json();
-  const user = data?.data?.[0];
-  if (!user) throw new Error("Nenhum usuário encontrado na conta Piperun.");
-  return user.id;
-}
-
-const ORIGIN_MAP: Record<string, number> = {
-  "Indicação": 339202,
-  "Instagram": 268178,
-  "LinkedIn": 268175,
-  "Google": 442480,
-  "Outro": 349932,
-};
-
-const PIPELINE_ID = 33184; // Funil de vendas Inbound
-const STAGE_ID = 180708; // Entrada de Leads
-
 export default async function handler(req: VercelRequest, res: VercelResponse) {
   if (req.method === "OPTIONS") {
     return res.status(200).end();
@@ -66,8 +28,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return res.status(405).json({ error: "Method not allowed" });
   }
 
-  if (!PIPERUN_TOKEN) {
-    return res.status(500).json({ error: "PIPERUN_TOKEN não configurado" });
+  if (!PIPERUN_STAGE_HASH) {
+    return res.status(500).json({ error: "PIPERUN_STAGE_HASH não configurado" });
   }
 
   const parsed = formSchema.safeParse(req.body);
@@ -80,62 +42,64 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const { name, email, phone, company, site, revenue, platform, role, employees, source, message, newsletter } = parsed.data;
 
   try {
-    // 1. Buscar owner
-    const ownerId = await getOwnerId();
-    const originId = ORIGIN_MAP[source] ?? null;
-
-    // 2. Criar o contato (person)
-    const person = await piperunFetch("/persons", {
-      name,
-      owner_id: ownerId,
-      job_title: role,
-      ...(site && { website: site }),
-      contact_emails: [{ email, is_main: true }],
-      contact_phones: [{ phone, is_main: true }],
-    });
-
-    const personId = person.data?.id;
-    if (!personId) throw new Error("Falha ao obter ID do contato criado.");
-
-    // 3. Criar a empresa (organization) e vincular ao contato
-    const org = await piperunFetch("/companies", {
-      name: company,
-      size: employees,
-      ...(site && { website: site }),
-    });
-
-    const orgId = org.data?.id;
-
-    // Vincular contato à empresa
-    if (orgId) {
-      await piperunFetch(`/persons/${personId}`, {
-        company_id: orgId,
-      }).catch(() => {
-        // não bloqueia se falhar
-      });
+    // 1. Montar o payload no formato integradorJson do Piperun
+    const notes: string[] = [];
+    if (message) {
+      notes.push(`Como podemos te ajudar?: ${message}`);
     }
 
-    // 4. Criar o deal (negócio)
-    const dealTitle = `${company}`;
-    const noteLines = [
-      `Faturamento: ${revenue}`,
-      `Plataforma: ${platform}`,
-      `Newsletter: ${newsletter}`,
-      message && `Mensagem: ${message}`,
-    ].filter(Boolean);
-    const notes = noteLines.join("\n");
+    const piperunBody = {
+      rules: {
+        update: false,
+        status: "open",
+        equal_pipeline: true,
+        filter_status_update: "open",
+      },
+      leads: [
+        {
+          id: email,
+          title: company,
+          company,
+          person: name,
+          name,
+          email,
+          job_title: role,
+          personal_phone: phone,
+          custom_fields: {
+            "Cargo": role,
+            "Número de funcionários": employees,
+            "Faturamento Mensal": revenue,
+            "Plataforma": platform,
+            "Como você conheceu a Wave Commerce?": source,
+            ...(site && { "Site": site }),
+            "Newsletter": newsletter,
+          },
+          notes,
+        },
+      ],
+    };
 
-    await piperunFetch("/deals", {
-      title: dealTitle,
-      pipeline_id: PIPELINE_ID,
-      stage_id: STAGE_ID,
-      person_id: personId,
-      ...(orgId && { company_id: orgId }),
-      ...(originId && { origin_id: originId }),
-      ...(notes && { description: notes }),
-    });
+    // 2. Enviar tudo numa única chamada via integradorJson
+    const piperunRes = await fetch(
+      `https://app.pipe.run/webservice/integradorJson?hash=${PIPERUN_STAGE_HASH}`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(piperunBody),
+      }
+    );
 
-    // 4. Se optou por newsletter, envia pra RD Station
+    if (!piperunRes.ok) {
+      const text = await piperunRes.text();
+      throw new Error(`Piperun integradorJson falhou (${piperunRes.status}): ${text}`);
+    }
+
+    const piperunData = await piperunRes.json();
+    if (!piperunData.success) {
+      throw new Error(`Piperun integradorJson erro: ${piperunData.message}`);
+    }
+
+    // 3. Se optou por newsletter, envia pra RD Station
     if (newsletter === "Sim" && RD_API_KEY) {
       await fetch(`https://api.rd.services/platform/conversions?api_key=${RD_API_KEY}`, {
         method: "POST",
