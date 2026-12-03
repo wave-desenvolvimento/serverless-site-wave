@@ -66,6 +66,7 @@ export default function Newsletter(props: Props) {
 
     const [name, setName] = useState("")
     const [email, setEmail] = useState("")
+    const [website, setWebsite] = useState("")
     const [status, setStatus] = useState<
         "idle" | "loading" | "success" | "error"
     >("idle")
@@ -77,7 +78,11 @@ export default function Newsletter(props: Props) {
             const res = await fetch(endpoint, {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ name: name.trim(), email: email.trim() }),
+                body: JSON.stringify({
+                    name: name.trim(),
+                    email: email.trim(),
+                    website,
+                }),
             })
             setStatus(res.ok ? "success" : "error")
             if (res.ok) {
@@ -87,7 +92,7 @@ export default function Newsletter(props: Props) {
         } catch {
             setStatus("error")
         }
-    }, [endpoint, name, email])
+    }, [endpoint, name, email, website])
 
     const inputStyle: React.CSSProperties = {
         flex: 1,
@@ -146,7 +151,12 @@ export default function Newsletter(props: Props) {
                     className="nl-input"
                     type="text"
                     placeholder={namePlaceholder}
+                    aria-label={namePlaceholder}
                     required
+                    minLength={2}
+                    maxLength={100}
+                    pattern="[\p{L}\p{M}\s'.\-]+"
+                    title="Use apenas letras"
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     style={inputStyle}
@@ -155,10 +165,23 @@ export default function Newsletter(props: Props) {
                     className="nl-input"
                     type="email"
                     placeholder={emailPlaceholder}
+                    aria-label={emailPlaceholder}
                     required
+                    maxLength={254}
                     value={email}
                     onChange={(e) => setEmail(e.target.value)}
                     style={inputStyle}
+                />
+                {/* Honeypot: fora da tela; bots preenchem, a API descarta */}
+                <input
+                    type="text"
+                    name="website"
+                    tabIndex={-1}
+                    autoComplete="off"
+                    aria-hidden="true"
+                    value={website}
+                    onChange={(e) => setWebsite(e.target.value)}
+                    style={{ position: "absolute", left: -9999, width: 1, height: 1, opacity: 0 }}
                 />
                 <button
                     type="submit"
